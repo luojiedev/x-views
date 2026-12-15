@@ -3,7 +3,7 @@
 // @name:zh-CN        X 浏览量
 // @name:zh-TW        X 瀏覽量
 // @namespace         https://github.com/luojiedev/x-views
-// @version           1.0.0
+// @version           1.1.0
 // @description       Show post view counts directly in the X timeline action bar (works on iOS Safari & desktop).
 // @description:zh-CN 在 X 帖子操作栏中直接显示推文浏览量，无需点进详情页（支持 iPhone Safari 与桌面浏览器）。
 // @description:zh-TW 在 X 貼文操作列中直接顯示推文瀏覽量，無需點進詳情頁（支援 iPhone Safari 與桌面瀏覽器）。
@@ -12,8 +12,11 @@
 // @match             https://twitter.com/*
 // @match             https://mobile.x.com/*
 // @match             https://mobile.twitter.com/*
-// @run-at            document-start
-// @grant             none
+// @run-at            document-idle
+// @inject-into       content
+// @grant             GM.xmlHttpRequest
+// @grant             GM_xmlhttpRequest
+// @connect           api.fxtwitter.com
 // @license           MIT
 // @homepageURL       https://github.com/luojiedev/x-views
 // @downloadURL       https://raw.githubusercontent.com/luojiedev/x-views/main/x-views.user.js
@@ -21,13 +24,11 @@
 // ==/UserScript==
 
 (() => {
-  const win = typeof unsafeWindow !== "undefined" ? unsafeWindow : window;
-  if (win.__xvLoaded) return;
-  win.__xvLoaded = true;
+  if (window.__xvUserLoaded) return;
+  window.__xvUserLoaded = true;
 
   const ZH = /^zh/i.test(navigator.language || "");
   const T = (zh, en) => (ZH ? zh : en);
-  const API_RE = /\/i\/api\/(?:graphql|2)\//;
   const STATUS_RE = /^\/[^/]+\/status\/(\d+)$/i;
   const VIEW_LABEL_RE = /(\d[\d,\s]*)\s*(?:views?|次观看|次查看|次觀看|浏览|瀏覽|件の表示|조회|vues?|Aufrufe?|visualizaciones|visualizações|visualizzazioni|просмотр)/i;
   const VIEW_ICON = '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M8.75 21V3h2v18h-2zM18 21V8.5h2V21h-2zM4 21l.004-10h2L6 21H4zm9.248 0v-7h2v7h-2z"/></svg>';
@@ -45,98 +46,117 @@
   .xv-vbtn svg{width:16px;height:16px}
 }`;
 
-  const MAX_VIEWS = 5000;
-  const views = new Map(); // tweetId -> number
-  const probed = new Set(); // tweetIds already probed via React Fiber
-  let booted = false;
-  let queued = false;
+  const CACHE_KEY = "xv_views_cache_v1";
+  const CACHE_TTL = 10 * 60 * 1000;
+  const MAX_CACHE = 1000;
+  const MAX_CONCURRENCY = 3;
 
-  const rememberView = (id, n) => {
-    if (views.size >= MAX_VIEWS && !views.has(id)) views.delete(views.keys().next().value);
-    views.set(id, n);
-  };
+  const views = new Map(); // tweetId -> { v: number | null, t: number }
+  const pending = []; // tweetId queue
+  const queuedIds = new Set();
+  let activeRequests = 0;
+  let queuedScan = false;
 
-  function collectViews(root, maxDepth = 30) {
-    let changed = false;
-    const seen = new Set();
-    const stack = [[root, 0]];
-    while (stack.length) {
-      const [o, d] = stack.pop();
-      if (!o || typeof o !== "object" || seen.has(o)) continue;
-      seen.add(o);
-      if (Array.isArray(o)) {
-        if (d < maxDepth) for (let i = 0; i < o.length; i++) stack.push([o[i], d + 1]);
+  const gmRequest =
+    typeof GM !== "undefined" && typeof GM.xmlHttpRequest === "function"
+      ? (opts) => GM.xmlHttpRequest(opts)
+      : typeof GM_xmlhttpRequest === "function"
+        ? (opts) => GM_xmlhttpRequest(opts)
+        : null;
+
+  function loadCache() {
+    try {
+      const raw = sessionStorage.getItem(CACHE_KEY);
+      if (!raw) return;
+      const obj = JSON.parse(raw);
+      const now = Date.now();
+      for (const [id, entry] of Object.entries(obj)) {
+        if (entry && typeof entry.t === "number" && now - entry.t < CACHE_TTL && (typeof entry.v === "number" || entry.v === null)) {
+          views.set(id, entry);
+        }
+      }
+    } catch {}
+  }
+
+  let saveTimer = null;
+  function saveCache() {
+    if (saveTimer) return;
+    saveTimer = setTimeout(() => {
+      saveTimer = null;
+      try {
+        while (views.size > MAX_CACHE) views.delete(views.keys().next().value);
+        sessionStorage.setItem(CACHE_KEY, JSON.stringify(Object.fromEntries(views)));
+      } catch {}
+    }, 1000);
+  }
+
+  function setCachedView(id, v) {
+    views.set(id, { v, t: Date.now() });
+    saveCache();
+  }
+
+  function getCachedView(id) {
+    const entry = views.get(id);
+    if (!entry) return undefined;
+    if (Date.now() - entry.t >= CACHE_TTL) {
+      views.delete(id);
+      return undefined;
+    }
+    return entry.v;
+  }
+
+  function pumpQueue() {
+    if (!gmRequest) return;
+    while (activeRequests < MAX_CONCURRENCY && pending.length > 0) {
+      const id = pending.shift();
+      if (getCachedView(id) !== undefined) {
+        queuedIds.delete(id);
         continue;
       }
-      const isTweetLike = o.views != null || o.ext_views != null || o.ext?.views != null || o.full_text != null || o.conversation_id_str != null || o.user_id_str != null || o.legacy != null;
-      const raw = o.views?.count ?? o.ext_views?.count ?? o.ext?.views?.r?.ok?.count ?? (isTweetLike ? o.views_count : null);
-      const id = o.rest_id ?? o.legacy?.id_str ?? o.id_str;
-      if (raw != null && id && /^\d+$/.test(String(id)) && /^\d+$/.test(String(raw))) {
-        const k = String(id), n = Number(raw);
-        if (views.get(k) !== n) {
-          rememberView(k, n);
-          changed = true;
-        }
-      }
-      if (d < maxDepth) {
-        let keys;
-        try { keys = Object.keys(o); } catch { continue; }
-        for (let i = 0; i < keys.length; i++) {
-          const k = keys[i];
-          if (k === "return" || k === "child" || k === "sibling" || k === "stateNode" || k === "_owner") continue;
-          let v;
-          try { v = o[k]; } catch { continue; }
-          if (v && typeof v === "object" && !(v instanceof Node) && v !== win) stack.push([v, d + 1]);
-        }
-      }
-    }
-    return changed;
-  }
-
-  const handleBody = (body) => {
-    try {
-      const data = typeof body === "string" ? JSON.parse(body) : body;
-      if (data && typeof data === "object" && collectViews(data, 30) && booted) later();
-    } catch {}
-  };
-
-  // Hook X's own API calls at document-start to capture views without extra requests
-  const origOpen = win.XMLHttpRequest.prototype.open;
-  win.XMLHttpRequest.prototype.open = function (m, u) {
-    const url = String(u);
-    if (API_RE.test(url)) {
-      this.addEventListener("load", () => {
-        if (this.status !== 200) return;
-        try {
-          const body = this.responseType === "json" ? this.response : (!this.responseType || this.responseType === "text") ? this.responseText : null;
-          if (body) handleBody(body);
-        } catch {}
+      activeRequests++;
+      gmRequest({
+        method: "GET",
+        url: `https://api.fxtwitter.com/status/${id}`,
+        headers: { Accept: "application/json" },
+        anonymous: true,
+        timeout: 10000,
+        onload(res) {
+          activeRequests--;
+          queuedIds.delete(id);
+          let count = null;
+          try {
+            if (res.status === 200) {
+              const data = JSON.parse(res.responseText);
+              const raw = data?.tweet?.views;
+              if (typeof raw === "number" && Number.isFinite(raw)) count = raw;
+              else if (typeof raw === "string" && /^\d+$/.test(raw)) count = Number(raw);
+            }
+          } catch {}
+          setCachedView(id, count);
+          if (count != null) later();
+          pumpQueue();
+        },
+        onerror() {
+          activeRequests--;
+          queuedIds.delete(id);
+          setCachedView(id, null);
+          pumpQueue();
+        },
+        ontimeout() {
+          activeRequests--;
+          queuedIds.delete(id);
+          setCachedView(id, null);
+          pumpQueue();
+        },
       });
     }
-    return origOpen.apply(this, arguments);
-  };
-
-  const origFetch = win.fetch;
-  if (typeof origFetch === "function") {
-    win.fetch = function (i) {
-      const p = origFetch.apply(this, arguments);
-      const url = String(i?.url ?? i);
-      if (API_RE.test(url)) p.then((r) => r.ok && r.clone().text().then(handleBody)).catch(() => {});
-      return p;
-    };
   }
 
-  function probeArticle(art, bar) {
-    let changed = false;
-    for (const el of [art, bar]) {
-      if (!el) continue;
-      const fk = Object.keys(el).find((k) => k.startsWith("__reactFiber$") || k.startsWith("__reactInternalInstance$"));
-      let f = fk ? el[fk] : null;
-      for (let step = 0; f && step < 25; step++, f = f.return) {
-        if (f.memoizedProps && typeof f.memoizedProps === "object" && collectViews(f.memoizedProps, 3)) changed = true;
-      }
-    }
-    return changed;
+  function requestView(id) {
+    if (!id || !gmRequest || getCachedView(id) !== undefined || queuedIds.has(id)) return;
+    queuedIds.add(id);
+    pending.push(id);
+    pumpQueue();
   }
 
   function readTweetId(art) {
@@ -212,6 +232,21 @@
     return before;
   }
 
+  const observed = new WeakSet();
+  const io =
+    typeof IntersectionObserver === "function"
+      ? new IntersectionObserver(
+          (entries) => {
+            for (const entry of entries) {
+              if (!entry.isIntersecting) continue;
+              const id = readTweetId(entry.target);
+              if (id) requestView(id);
+            }
+          },
+          { rootMargin: "200px 0px" }
+        )
+      : null;
+
   function tweet(art) {
     const bar = art.querySelector('[data-testid="reply"]')?.closest('[role="group"]');
     if (!bar) return;
@@ -221,15 +256,23 @@
     const id = readTweetId(art);
     if (!id || hasNative) return existing?.remove();
 
-    let count = views.get(id);
-    if (count == null) {
-      count = viewsFromLabel(bar);
-      if (count != null) rememberView(id, count);
-    }
-    if (count == null && !probed.has(id)) {
-      probed.add(id);
-      probeArticle(art, bar);
-      count = views.get(id);
+    let count = getCachedView(id);
+    if (count === undefined) {
+      const fromLabel = viewsFromLabel(bar);
+      if (fromLabel != null) {
+        setCachedView(id, fromLabel);
+        count = fromLabel;
+      } else if (io) {
+        if (!observed.has(art)) {
+          observed.add(art);
+          io.observe(art);
+        }
+        // Also fetch immediately if already within viewport
+        const rect = art.getBoundingClientRect?.();
+        if (rect && rect.bottom >= -200 && rect.top <= (window.innerHeight || 900) + 200) requestView(id);
+      } else {
+        requestView(id);
+      }
     }
     if (count == null) return existing?.remove();
 
@@ -248,18 +291,17 @@
   }
 
   function later() {
-    if (queued) return;
-    queued = true;
+    if (queuedScan) return;
+    queuedScan = true;
     requestAnimationFrame(() => {
-      queued = false;
+      queuedScan = false;
       scan();
     });
   }
 
   function boot() {
-    if (booted) return;
     if (!document.body) return setTimeout(boot, 50);
-    booted = true;
+    loadCache();
     if (!document.getElementById("xv-style")) {
       const style = document.createElement("style");
       style.id = "xv-style";
