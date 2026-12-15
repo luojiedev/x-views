@@ -1,0 +1,8 @@
+{
+  "name": {
+    "message": "X Views"
+  },
+  "description": {
+    "message": "Show post view counts directly in the X timeline action bar."
+  }
+}

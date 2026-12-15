@@ -1,0 +1,9 @@
+/* the pill reaches 8px past the button on all sides (margin -8px) so it never stretches X's 20px action bar; 14px keeps it clear of adjacent icons */
+.xv-views{display:flex;align-items:center;align-self:center;flex:0 0 auto;margin:0 14px}
+/* where X gives every action an equal cell, ours takes one too, aligned to the cell's start */
+.xv-views.cell{flex:1 1 0%;margin:0;justify-content:flex-start}
+.xv-vbtn{all:unset;box-sizing:border-box;display:inline-flex;align-items:center;gap:4px;height:34px;padding:0 8px;margin:-8px;border-radius:999px;white-space:nowrap;cursor:default;
+  font:13px/1 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums;color:rgb(113,118,123);
+  transition:color .15s ease,background-color .15s ease}
+.xv-vbtn svg{width:18.75px;height:18.75px;flex:none}
+@media (hover:hover) and (pointer:fine){.xv-vbtn:hover{color:rgb(29,155,240);background:rgba(29,155,240,.1)}}
