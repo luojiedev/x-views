@@ -1,6 +1,6 @@
 # X Views (X 浏览量)
 
-一个轻量的浏览器扩展与油猴脚本，在 X (Twitter) 时间线、个人主页、搜索和回复列表的帖子操作栏中直接显示浏览量，无需点进帖子详情页查看。支持 **桌面 Chrome/Edge/Brave** 及 **iPhone Safari**。
+一个轻量的浏览器扩展与油猴脚本，在 X (Twitter) 时间线、个人主页、搜索和回复列表的帖子操作栏中直接显示浏览量，无需点进帖子详情页查看。支持 **桌面 Chrome / Edge / Brave / Firefox** 及 **iPhone Safari**。
 
 A lightweight Manifest V3 extension & userscript that restores post view counts directly in X (Twitter) timeline action bars without opening each post — works on desktop browsers and iOS Safari.
 
@@ -25,7 +25,16 @@ A lightweight Manifest V3 extension & userscript that restores post view counts 
 4. 点击 **加载已解压的扩展程序（Load unpacked）**，选择本仓库文件夹。
 5. 刷新 `https://x.com` 页面即可生效（点击扩展图标可随时开关）。
 
-### 方式二：iPhone Safari（也支持桌面 Tampermonkey / Violentmonkey）
+### 方式二：Firefox 浏览器扩展（Firefox 128+）
+
+1. 下载本仓库代码（点击页面右上角 `Code` → `Download ZIP` 并解压，或运行 `git clone`）。
+2. 在 Firefox 地址栏打开 `about:debugging#/runtime/this-firefox`。
+3. 点击 **临时载入附加组件（Load Temporary Add-on...）**，选择解压目录中的 `manifest.json`。
+4. 刷新 `https://x.com` 页面即可生效（若未生效，点击工具栏扩展图标确认已授予 `x.com` 站点访问权限）。
+
+> 注：由于 Firefox 正式版限制未签名扩展仅支持临时加载，**重启浏览器后会被自动移除**；如需持久化使用且不想每次重新加载，建议配合 Tampermonkey / Violentmonkey 使用下方油猴脚本。
+
+### 方式三：iPhone Safari（也支持桌面 Tampermonkey / Violentmonkey）
 
 1. 在 iPhone App Store 安装免费开源的 **Userscripts**（或 **Stay**），打开一次 App 确认脚本目录已初始化，并在「设置 → Safari 浏览器 → 扩展」中启用并允许访问网站。
 2. 在 Safari 中打开脚本直链：[x-views.user.js (Raw)](https://raw.githubusercontent.com/luojiedev/x-views/main/x-views.user.js)
